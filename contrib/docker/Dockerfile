@@ -568,6 +568,13 @@ COPY hexstrike_mcp.py /opt/hexstrike-ai/hexstrike_mcp.py
 COPY contrib/docker/patch-server.py /usr/local/bin/patch-server.py
 RUN /usr/bin/python3 /usr/local/bin/patch-server.py /opt/hexstrike-ai/hexstrike_server.py
 
+# Patch the MCP SDK (FastMCP) so it runs SYNC tool functions in a worker thread
+# instead of on the event loop — otherwise a single blocking tool call freezes
+# the whole MCP server (health flaps, other calls can't run, long calls wedge
+# the session). Runs against the already-built hexstrike venv.
+COPY contrib/docker/patch-mcp-sdk.py /usr/local/bin/patch-mcp-sdk.py
+RUN /opt/hexstrike-venv/bin/python /usr/local/bin/patch-mcp-sdk.py
+
 # ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------

@@ -60,7 +60,16 @@ src = must_replace(
     src,
     'command = f"nikto -h {target}"',
     'command = f"nikto -h {target} -nolookup -maxtime 1500"',
-    "nikto base command",
+    "nikto endpoint command",
+)
+# The fan-out workflow (execute_nikto_scan) builds its own bare nikto command,
+# separate from the endpoint above — timebox it too, or one workflow call can
+# run nikto unbounded.
+src = must_replace(
+    src,
+    "cmd_parts = ['nikto', '-h', target]",
+    "cmd_parts = ['nikto', '-h', target, '-nolookup', '-maxtime', '1500']",
+    "nikto workflow command",
 )
 # Multi-tool workflows cap concurrency at 5; raise to 10 so more tools run at
 # once (they are mostly network-latency-bound, so this fills the VPN tunnel).
