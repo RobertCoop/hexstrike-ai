@@ -227,12 +227,17 @@ RUN set -eux; \
 #     so those are best-effort, core cloud scanners stay strict.
 # ---------------------------------------------------------------------------
 RUN set -eux; \
-    pipx install "prowler==3.11.3"         || echo "WARN: prowler pipx install failed"; \
+    # prowler 3.11.3 pins pydantic v1, which fails to build its models on the
+    # default python3.14 ("unable to infer type for attribute"). Force python3.13.
+    pipx install --python /usr/bin/python3.13 "prowler==3.11.3" || echo "WARN: prowler pipx install failed"; \
     pipx install "ScoutSuite==5.14.0"      || echo "WARN: ScoutSuite pipx install failed"; \
     pipx install "checkov==3.3.11"         || echo "WARN: checkov pipx install failed"; \
     pipx install "volatility3==2.28.0"     || echo "WARN: volatility3 pipx install failed"; \
     pipx install "social-analyzer==0.45"   || echo "WARN: social-analyzer pipx install failed"; \
     pipx install "shodan==1.31.0"          || echo "WARN: shodan pipx install failed"; \
+    # shodan 1.31.0 imports pkg_resources, dropped by setuptools>=81 (the version
+    # pipx seeds into the venv). Pin setuptools<81 so pkg_resources stays present.
+    pipx runpip shodan install "setuptools<81" || echo "WARN: shodan setuptools pin failed"; \
     pipx install "censys==2.2.19"          || echo "WARN: censys pipx install failed"; \
     pipx install "kube-hunter==0.6.8"      || echo "WARN: kube-hunter pipx install failed (archived upstream)"
 
@@ -341,7 +346,11 @@ RUN set -eux; \
 RUN set -eux; \
     git clone https://github.com/docker/docker-bench-security.git /opt/docker-bench-security && \
     git -C /opt/docker-bench-security checkout -q ${DOCKER_BENCH_REF} && \
-    ln -sf /opt/docker-bench-security/docker-bench-security.sh /usr/local/bin/docker-bench-security \
+    # docker-bench-security.sh sources ./functions/*.sh with relative paths, so a
+    # bare symlink breaks unless invoked from its own dir. Wrap it to cd first.
+    printf '#!/bin/sh\ncd /opt/docker-bench-security && exec ./docker-bench-security.sh "$@"\n' \
+        > /usr/local/bin/docker-bench-security && \
+    chmod +x /usr/local/bin/docker-bench-security \
     || echo "WARN: docker-bench-security install failed"
 
 # --- Cloud: cloudmapper (archived; own venv, best-effort) ---
@@ -379,7 +388,10 @@ RUN git clone ${HEXSTRIKE_REPO} /opt/hexstrike-ai && \
 # ---------------------------------------------------------------------------
 RUN python3.13 -m venv /opt/hexstrike-venv && \
     /opt/hexstrike-venv/bin/pip install --upgrade pip setuptools wheel && \
-    /opt/hexstrike-venv/bin/pip install --no-cache-dir -r /opt/hexstrike-ai/requirements.txt
+    /opt/hexstrike-venv/bin/pip install --no-cache-dir -r /opt/hexstrike-ai/requirements.txt && \
+    # angr 9.2.x sets CLexer.filename, which pycparser>=2.22 made a read-only
+    # property ("has no setter") — breaks `import angr`. Pin pycparser<2.22.
+    /opt/hexstrike-venv/bin/pip install --no-cache-dir "pycparser<2.22"
 
 # ---------------------------------------------------------------------------
 # /opt/mcpo-venv : mcpo only (mcp version conflicts with hexstrike's fastmcp,
@@ -440,7 +452,16 @@ RUN set -eux; \
     link jwt-analyzer    /usr/local/bin/jwt_tool; \
     link hashcat-utils   /usr/lib/hashcat-utils/combinator.bin; \
     link sleuthkit       "$(command -v fls || true)"; \
-    link libc-database   /opt/libc-database/find
+    link libc-database   /opt/libc-database/find; \
+    # dirsearch & xsser are apt tools whose wrappers `exec python3 ...`, but the
+    # venv python (first on PATH) lacks their system deps (pkg_resources, cgi,
+    # pycurl). Repoint the wrappers at the system interpreter that has them.
+    if [ -f /usr/bin/dirsearch ]; then \
+        printf '#!/bin/sh\nexec /usr/bin/python3 /usr/lib/python3/dist-packages/dirsearch/dirsearch.py "$@"\n' > /usr/bin/dirsearch; \
+        chmod +x /usr/bin/dirsearch; fi; \
+    if [ -f /usr/bin/xsser ]; then \
+        printf '#!/bin/sh\ncd /usr/share/xsser/ && exec /usr/bin/python3 xsser "$@"\n' > /usr/bin/xsser; \
+        chmod +x /usr/bin/xsser; fi
 
 # ---------------------------------------------------------------------------
 # (h) VPN egress: Mullvad WireGuard + policy-routing tooling. When
