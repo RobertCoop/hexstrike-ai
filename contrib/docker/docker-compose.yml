@@ -75,6 +75,22 @@ services:
       - /dev/net/tun:/dev/net/tun
     sysctls:
       - net.ipv4.conf.all.src_valid_mark=1
+      # Scan throughput: with thousands of concurrent connections (ffuf, nuclei,
+      # nmap, masscan) the container otherwise exhausts ephemeral ports / socket
+      # state and stalls. These are namespaced (safe per-container).
+      - "net.ipv4.ip_local_port_range=1024 65535"
+      - net.core.somaxconn=1024
+      - net.ipv4.tcp_tw_reuse=1
+    # Raise the open-file limit: high-socket tools (ffuf/feroxbuster/nuclei/
+    # masscan/rustscan) hit Docker's default nofile ceiling and serialize.
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    # NOTE: net.netfilter.nf_conntrack_max is host-global (Docker rejects it as
+    # a per-container --sysctl) and the VPN kill switch is conntrack-heavy. If
+    # high-rate scans stall, raise it on the DOCKER HOST:
+    #   sudo sysctl -w net.netfilter.nf_conntrack_max=524288
     # Chromium (Selenium browser agent + aquatone) needs a large /dev/shm,
     # otherwise headless Chrome crashes with "session deleted / out of memory".
     shm_size: '2gb'

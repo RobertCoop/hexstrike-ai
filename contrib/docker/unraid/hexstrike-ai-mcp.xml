@@ -22,7 +22,7 @@ Self-check: `docker exec hexstrike-ai-mcp hexstrike-doctor` reports tool availab
   <WebUI>http://[IP]:[PORT:8000]/docs</WebUI>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/0x4m4/hexstrike-ai/master/assets/hexstrike-logo.png</Icon>
-  <ExtraParams>--cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.conf.all.src_valid_mark=1 --shm-size=2g</ExtraParams>
+  <ExtraParams>--cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl "net.ipv4.ip_local_port_range=1024 65535" --sysctl net.core.somaxconn=1024 --sysctl net.ipv4.tcp_tw_reuse=1 --ulimit nofile=1048576:1048576 --shm-size=2g</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DateInstalled/>

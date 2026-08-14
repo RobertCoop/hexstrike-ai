@@ -167,6 +167,38 @@ docker run -d --env-file .env -p 8334:8000 \
   **system** `/usr/bin/chromedriver` (`CHROMEDRIVER` env) so it works offline
   and never downloads a driver via webdriver-manager.
 
+### Scan throughput
+
+High-connection tools (ffuf, feroxbuster, nuclei, masscan, rustscan, nmap) are
+throttled far more by container/runtime limits than by the tools themselves. The
+compose file and Unraid template ship with:
+
+- **`nofile` ulimit = 1048576** — Docker's default (often 1024) makes high-socket
+  tools serialize; this is the single biggest broad win.
+- **Namespaced sysctls** — `net.ipv4.ip_local_port_range=1024 65535` (avoid
+  ephemeral-port exhaustion), `net.core.somaxconn=1024`, `net.ipv4.tcp_tw_reuse=1`.
+- Server defaults tuned at build (`patch-server.py`): nikto runs with
+  `-nolookup -maxtime 1500`, multi-tool workflow concurrency raised 5 → 10, and
+  gobuster/sqlmap default thread counts raised.
+
+Two things this can't fix from inside the container:
+
+- **VPN egress is a hard ceiling.** With Mullvad/WireGuard on, *all* scan traffic
+  funnels through one tunnel (single relay bandwidth + RTT, MTU 1380) and the
+  kill switch marks every connection via conntrack. Raw SYN scans (`nmap -sS`,
+  masscan) through the userspace tunnel are especially slow. For maximum
+  throughput, run those scans without the VPN, or accept the tunnel's cap.
+- **conntrack table is host-global.** Docker rejects `net.netfilter.nf_conntrack_max`
+  as a per-container sysctl, and the kill switch is conntrack-heavy. If high-rate
+  scans stall, raise it on the **Docker host**:
+  `sudo sysctl -w net.netfilter.nf_conntrack_max=524288` (persist in
+  `/etc/sysctl.d/`).
+
+nikto itself is single-threaded and sequential — it will never be "fast"; for
+broad web checks prefer nuclei (parallel). nmap already defaults to `-T4 -Pn`;
+add `--min-rate <pps> -n` for more, but aggressive rates through the VPN cause
+drops and get *slower*.
+
 ### Self-check & provenance
 
 The image ships **`hexstrike-doctor`**, a self-check that prints build

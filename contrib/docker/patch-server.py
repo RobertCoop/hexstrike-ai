@@ -9,12 +9,23 @@ build time (the Dockerfile git-clones the server, so edits must run here).
      availability catalog, so they stop showing as FAILED and stop being
      advertised as available tools. Scoped to the catalog block only, so
      scoring dicts / workflow entries elsewhere are left intact.
+  3. Throughput tuning: give nikto sane defaults (it otherwise runs bare, with
+     DNS lookups and no time cap), raise the multi-tool workflow parallelism
+     cap, and bump conservative default thread counts (gobuster, sqlmap).
 """
 import re
 import sys
 
 path = sys.argv[1] if len(sys.argv) > 1 else "/opt/hexstrike-ai/hexstrike_server.py"
 src = open(path).read()
+
+
+def must_replace(text, old, new, label):
+    """Replace exactly one occurrence or abort (keeps the build honest)."""
+    if text.count(old) != 1:
+        sys.exit("patch-server: expected exactly 1 '%s' occurrence, found %d"
+                 % (label, text.count(old)))
+    return text.replace(old, new, 1)
 
 # --- 1. default command timeout 300 -> 900 ---------------------------------
 patched = src.replace(
@@ -38,5 +49,30 @@ for t in DEAD:
         sys.exit("patch-server: failed to remove %s from catalog" % t)
 src = head + body + tail
 
+# --- 3. throughput tuning ---------------------------------------------------
+# nikto runs bare ("nikto -h <t>"): add -nolookup (skip reverse DNS) and a
+# 1500s time cap so a single host can't run unbounded. Behind a VPN the DNS
+# lookups and untimed run are especially costly.
+src = must_replace(
+    src,
+    'command = f"nikto -h {target}"',
+    'command = f"nikto -h {target} -nolookup -maxtime 1500"',
+    "nikto base command",
+)
+# Multi-tool workflows cap concurrency at 5; raise to 10 so more tools run at
+# once (they are mostly network-latency-bound, so this fills the VPN tunnel).
+src = must_replace(
+    src,
+    "max_workers=min(len(selected_tools), 5)",
+    "max_workers=min(len(selected_tools), 10)",
+    "workflow parallelism",
+)
+# Conservative default thread counts.
+src = must_replace(src, 'base_command += " --threads=5"',
+                   'base_command += " --threads=20"', "gobuster threads")
+src = must_replace(src, "sqlmap --batch --level 3 --risk 2 --threads 5",
+                   "sqlmap --batch --level 3 --risk 2 --threads 10", "sqlmap threads")
+
 open(path, "w").write(src)
-print("patch-server: patched %s (timeout=900; un-listed %s)" % (path, ", ".join(DEAD)))
+print("patch-server: patched %s (timeout=900; un-listed %s; throughput tuned)"
+      % (path, ", ".join(DEAD)))
