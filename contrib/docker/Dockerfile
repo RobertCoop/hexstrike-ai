@@ -24,6 +24,9 @@ LABEL org.opencontainers.image.title="hexstrike-ai-mcp" \
       org.opencontainers.image.source="https://github.com/0x4m4/hexstrike-ai" \
       org.opencontainers.image.documentation="https://github.com/0x4m4/hexstrike-ai/blob/master/contrib/docker/README.md" \
       org.opencontainers.image.licenses="MIT"
+# NB: the per-build provenance labels/env (VERSION/GIT_SHA/BUILD_DATE) are
+# applied at the END of the file — putting them here would bust the whole build
+# cache on every new commit SHA.
 
 # ---------------------------------------------------------------------------
 # Pinned versions / refs — the exact ones this image was built and tested with.
@@ -192,7 +195,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         wpscan \
         xxd \
         zaproxy \
-    && rm -rf /var/lib/apt/lists/*
+    # Same-layer cleanup (a later RUN can't reclaim this layer's bytes): drop
+    # Python bytecode caches (regenerated on import), package docs, and locale
+    # data (LANG=C.UTF-8 is forced). ~2GB off this layer, no tool affected.
+    && find /usr/lib/python3 /usr/lib/python3.* -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true \
+    && rm -rf /usr/share/doc/* /usr/share/locale/* /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
 # (a3) Best-effort apt packages (apt_unverified was empty across all plans,
@@ -239,7 +246,9 @@ RUN set -eux; \
     # pipx seeds into the venv). Pin setuptools<81 so pkg_resources stays present.
     pipx runpip shodan install "setuptools<81" || echo "WARN: shodan setuptools pin failed"; \
     pipx install "censys==2.2.19"          || echo "WARN: censys pipx install failed"; \
-    pipx install "kube-hunter==0.6.8"      || echo "WARN: kube-hunter pipx install failed (archived upstream)"
+    pipx install "kube-hunter==0.6.8"      || echo "WARN: kube-hunter pipx install failed (archived upstream)"; \
+    # Same-layer: drop bytecode caches in the pipx venvs (~800MB, regenerated).
+    find /opt/pipx -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # (d) gem tools
@@ -391,7 +400,8 @@ RUN python3.13 -m venv /opt/hexstrike-venv && \
     /opt/hexstrike-venv/bin/pip install --no-cache-dir -r /opt/hexstrike-ai/requirements.txt && \
     # angr 9.2.x sets CLexer.filename, which pycparser>=2.22 made a read-only
     # property ("has no setter") — breaks `import angr`. Pin pycparser<2.22.
-    /opt/hexstrike-venv/bin/pip install --no-cache-dir "pycparser<2.22"
+    /opt/hexstrike-venv/bin/pip install --no-cache-dir "pycparser<2.22" && \
+    find /opt/hexstrike-venv -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # /opt/mcpo-venv : mcpo only (mcp version conflicts with hexstrike's fastmcp,
@@ -427,6 +437,63 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
+# (f2) Extra /health-catalog tools that need a language runtime or a source
+#      build. Best-effort per tool (a single flaky upstream never fails the
+#      build); the compatibility symlinks in (g) map probe-names -> these.
+#        newman   -> "postman"            spectral -> "api-schema-analyzer"
+#        inso     -> "insomnia"           h8mail   -> "have-i-been-pwned"
+#        graphql-cop -> "graphql-scanner" clairctl -> "clair"
+#        hashpump, stegsolve (jar), falco  (probed by their own names)
+#      postgresql is installed as clair's backend (per deployment request).
+# ---------------------------------------------------------------------------
+ARG INSO_VERSION=13.1.0
+ARG FALCO_VERSION=0.44.0
+ARG CLAIR_VERSION=v4.9.0
+RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends \
+        nodejs npm postgresql; \
+    rm -rf /var/lib/apt/lists/*; \
+    # Node CLIs: newman (Postman collections) + spectral (OpenAPI linting)
+    npm install -g --no-audit --no-fund newman @stoplight/spectral-cli || echo "WARN: npm global tools failed"; \
+    # Insomnia CLI — npm build breaks on Node 24 (node-libcurl has no ABI-137
+    # prebuilt), so use the standalone release binary (`inso`).
+    ( curl -fsSL -o /tmp/inso.tar.xz "https://github.com/Kong/insomnia/releases/download/core%40${INSO_VERSION}/inso-linux-x64-${INSO_VERSION}.tar.xz" \
+      && mkdir -p /opt/inso && tar -xJf /tmp/inso.tar.xz -C /opt/inso && rm -f /tmp/inso.tar.xz ) || echo "WARN: inso install failed"; \
+    # h8mail (HIBP / breach lookup) -> have-i-been-pwned
+    pipx install h8mail || echo "WARN: h8mail install failed"; \
+    # graphql-cop (real GraphQL scanner). PyPI package is an empty stub, so run
+    # the repo script from its own venv behind a wrapper.
+    ( git clone --depth 1 https://github.com/dolevf/graphql-cop /opt/graphql-cop \
+      && python3 -m venv /opt/graphql-cop/venv \
+      && /opt/graphql-cop/venv/bin/pip install --no-cache-dir -r /opt/graphql-cop/requirements.txt \
+      && printf '#!/bin/sh\nexec /opt/graphql-cop/venv/bin/python /opt/graphql-cop/graphql-cop.py "$@"\n' > /usr/local/bin/graphql-cop \
+      && chmod +x /usr/local/bin/graphql-cop ) || echo "WARN: graphql-cop install failed"; \
+    # hashpump (hash length-extension). bwall/smart-fun repos are 404; build the
+    # live miekrr fork (no Makefile) linked against OpenSSL.
+    ( git clone --depth 1 https://github.com/miekrr/HashPump /opt/HashPump \
+      && ( cd /opt/HashPump && g++ -std=c++11 -O2 -w -o /usr/local/bin/hashpump *.cpp -lssl -lcrypto ) \
+      && rm -rf /opt/HashPump ) || echo "WARN: hashpump build failed"; \
+    # stegsolve (jar; server maps it to `java -jar`). Wrapper on PATH for /health.
+    ( mkdir -p /opt/stegsolve \
+      && wget -q -O /opt/stegsolve/stegsolve.jar http://www.caesum.com/handbook/Stegsolve.jar \
+      && printf '#!/bin/sh\nexec java -jar /opt/stegsolve/stegsolve.jar "$@"\n' > /usr/local/bin/stegsolve \
+      && chmod +x /usr/local/bin/stegsolve ) || echo "WARN: stegsolve install failed"; \
+    # clairctl (container vuln scanner CLI) -> clair. Full scan needs the clair
+    # daemon + postgres; the binary is present and runnable for indexing/report.
+    ( curl -fsSL -o /usr/local/bin/clairctl "https://github.com/quay/clair/releases/download/${CLAIR_VERSION}/clairctl-linux-amd64" \
+      && chmod +x /usr/local/bin/clairctl ) || echo "WARN: clairctl install failed"; \
+    # falco (.deb). Extract files only (dpkg -x) rather than `dpkg -i`: the
+    # package's postinst runs `lsmod`/`falcoctl driver install` (kmod) which
+    # fails in a container AND leaves a half-configured package that then breaks
+    # the next apt operation. Extraction places /usr/bin/falco (runs with the
+    # modern-eBPF probe at runtime) without any maintainer scripts or dpkg state.
+    ( curl -fsSL -o /tmp/falco.deb "https://download.falco.org/packages/deb/stable/falco-${FALCO_VERSION}-x86_64.deb" \
+      && dpkg -x /tmp/falco.deb / && rm -f /tmp/falco.deb ) || echo "WARN: falco install failed"; \
+    # trim caches created above (same layer)
+    npm cache clean --force 2>/dev/null || true; \
+    find /opt/pipx /opt/graphql-cop -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
 # (g) Compatibility symlinks: HexStrike probes/invokes specific command names
 #     that differ from the packaged binary names. Map probe-name -> real bin.
 #     Runs last so every target already exists (venvs, pipx, gem, apt, git).
@@ -446,6 +513,14 @@ RUN set -eux; \
     link one-gadget      /usr/local/bin/one_gadget; \
     link pwntools        /opt/hexstrike-venv/bin/pwn; \
     link volatility3     /usr/local/bin/vol; \
+    link volatility      /usr/local/bin/vol; \
+    link wireshark       /usr/bin/tshark; \
+    link postman             /usr/local/bin/newman; \
+    link insomnia            /opt/inso/inso; \
+    link api-schema-analyzer /usr/local/bin/spectral; \
+    link have-i-been-pwned   /usr/local/bin/h8mail; \
+    link graphql-scanner     /usr/local/bin/graphql-cop; \
+    link clair               /usr/local/bin/clairctl; \
     link metasploit      /usr/bin/msfconsole; \
     link ophcrack        /usr/bin/ophcrack-cli; \
     link exploit-db      /usr/bin/searchsploit; \
@@ -475,7 +550,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         wireguard-tools iptables iproute2 \
     && rm -rf /var/lib/apt/lists/*
 COPY contrib/docker/vpn-up.sh /usr/local/bin/vpn-up.sh
-RUN chmod +x /usr/local/bin/vpn-up.sh
+COPY contrib/docker/hexstrike-doctor.sh /usr/local/bin/hexstrike-doctor
+RUN chmod +x /usr/local/bin/vpn-up.sh /usr/local/bin/hexstrike-doctor
 
 # ---------------------------------------------------------------------------
 # Overlay the STREAMABLE_HTTP-aware hexstrike_mcp.py (this repo's root copy,
@@ -486,11 +562,36 @@ RUN chmod +x /usr/local/bin/vpn-up.sh
 # ---------------------------------------------------------------------------
 COPY hexstrike_mcp.py /opt/hexstrike-ai/hexstrike_mcp.py
 
+# Patch the upstream server (cloned above): raise the default command timeout to
+# 900s and un-list GUI-only tools with no headless CLI (burpsuite, maltego) from
+# the /health catalog. Late + cheap, so the tool/venv layers stay cached.
+COPY contrib/docker/patch-server.py /usr/local/bin/patch-server.py
+RUN /usr/bin/python3 /usr/local/bin/patch-server.py /opt/hexstrike-ai/hexstrike_server.py
+
 # ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
 COPY contrib/docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
+
+# ---------------------------------------------------------------------------
+# Build provenance — LAST so a new commit SHA only rebuilds these tiny layers
+# instead of busting the whole cache. Pass at build time, e.g.:
+#   docker build --build-arg VERSION=$(git describe --tags --always) \
+#                --build-arg GIT_SHA=$(git rev-parse HEAD) \
+#                --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) ...
+# Surfaces via OCI labels, env (HEXSTRIKE_*), and /etc/hexstrike-build.
+# ---------------------------------------------------------------------------
+ARG VERSION=dev
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+ENV HEXSTRIKE_VERSION="${VERSION}" \
+    HEXSTRIKE_GIT_SHA="${GIT_SHA}" \
+    HEXSTRIKE_BUILD_DATE="${BUILD_DATE}"
+RUN printf 'version=%s\ngit_sha=%s\nbuild_date=%s\n' "${VERSION}" "${GIT_SHA}" "${BUILD_DATE}" > /etc/hexstrike-build
 
 EXPOSE 8000 8888
 

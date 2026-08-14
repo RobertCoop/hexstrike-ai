@@ -160,6 +160,31 @@ docker run -d --env-file .env -p 8334:8000 \
   **system** `/usr/bin/chromedriver` (`CHROMEDRIVER` env) so it works offline
   and never downloads a driver via webdriver-manager.
 
+### Self-check & provenance
+
+The image ships **`hexstrike-doctor`**, a self-check that prints build
+provenance and probes every tool the server expects, reporting `OK` / `MISSING`
+/ `BROKEN`. It exits non-zero if anything is missing or broken, so it doubles as
+a CI gate.
+
+```bash
+docker exec hexstrike-ai-mcp hexstrike-doctor      # against a running container
+docker run --rm --entrypoint hexstrike-doctor hexstrike-ai-mcp:latest
+```
+
+Build provenance is stamped into OCI labels, the `HEXSTRIKE_VERSION` /
+`HEXSTRIKE_GIT_SHA` / `HEXSTRIKE_BUILD_DATE` env vars, and `/etc/hexstrike-build`.
+Pass it at build time:
+
+```bash
+docker build -f contrib/docker/Dockerfile \
+  --build-arg VERSION=$(git describe --tags --always) \
+  --build-arg GIT_SHA=$(git rev-parse HEAD) \
+  --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+  -t hexstrike-ai-mcp:latest .
+# inspect later:  docker inspect -f '{{json .Config.Labels}}' hexstrike-ai-mcp:latest
+```
+
 ---
 
 ## Persistent data — one `/config` mount
@@ -287,7 +312,43 @@ policy routing, so the API keeps working.
 | `MULLVAD_PRIVATE_KEY` / `MULLVAD_ADDRESS` | *(empty)* | Optional: reuse a pre-registered WireGuard key + tunnel address instead of registering one (Mullvad limits keys per account). Overrides the persisted key. |
 | `MULLVAD_STATE_DIR` | `/config/mullvad` | Where the registered key + address are saved and reused across restarts. Defaults under `/config` when the entrypoint relocates it; otherwise `/var/lib/hexstrike/mullvad`. |
 | `MULLVAD_DNS` | `10.64.0.1` | In-tunnel DNS resolver. |
-| `MULLVAD_KILLSWITCH` | `1` | `1` = block all non-tunnel egress. `0` = allow (not recommended). |
+| `VPN_KILLSWITCH` | `1` | `1` = block all non-tunnel egress. `0` = allow (not recommended). Applies to whichever provider is active. `MULLVAD_KILLSWITCH` is still honored as a legacy alias. |
+
+### Generic WireGuard (any provider)
+
+Not tied to Mullvad — you can route egress through **any** WireGuard endpoint
+(a commercial provider, your own `wg` server, a cloud bastion). This path takes
+precedence over Mullvad when configured. **IPv4-only**: IPv6 `Address`/`AllowedIPs`
+lines are ignored and IPv6 egress is blocked to prevent leaks.
+
+Three ways to supply it, easiest first:
+
+1. **Drop a config file (zero env).** Put a standard `wg-quick` config at
+   `<appdata>/wireguard/wg0.conf` (i.e. `/config/wireguard/wg0.conf` inside the
+   container). It's auto-detected at startup — no environment variables needed.
+2. **Point at a config explicitly:** `-e WIREGUARD_CONF=/config/wireguard/my.conf`.
+3. **Pass the fields directly** (these override a conf file if both are set):
+
+| Var | Meaning |
+|-----|---------|
+| `WIREGUARD_CONF` | Path to a `wg-quick` `.conf`. Its `[Interface]` (`PrivateKey`, `Address`, `DNS`, `MTU`) and `[Peer]` (`PublicKey`, `Endpoint`, `AllowedIPs`, `PersistentKeepalive`) are read. |
+| `WG_PRIVATE_KEY` | Client private key (overrides `Interface.PrivateKey`). |
+| `WG_ADDRESS` | Client tunnel address incl. CIDR, e.g. `10.2.0.2/32` (overrides `Interface.Address`). |
+| `WG_PEER_PUBLIC_KEY` | Server public key (overrides `Peer.PublicKey`). |
+| `WG_ENDPOINT` | Server `host:port`, e.g. `vpn.example.com:51820` (overrides `Peer.Endpoint`). A hostname is resolved once at startup, before the kill switch. |
+| `WG_DNS` | In-tunnel DNS server. Optional — if unset, DNS is left as-is (queries still traverse the full tunnel). |
+| `WG_MTU` / `WG_KEEPALIVE` / `WG_ALLOWED_IPS` | Overrides for MTU (`1380`), keepalive (`25`), and AllowedIPs (`0.0.0.0/0` = full tunnel). |
+
+The split routing, kill switch, DNS handling, and auto-reconnect watchdog are
+identical to the Mullvad path — only credential/peer selection differs. Example:
+
+```bash
+docker run -d --name hexstrike-ai-mcp -p 8000:8000 \
+  --cap-add=NET_ADMIN --cap-add=NET_RAW --device /dev/net/tun \
+  --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+  -v /mnt/user/appdata/hexstrike:/config \
+  hexstrike-ai-mcp:latest       # with wg0.conf placed at appdata/wireguard/
+```
 
 ### Requirements
 

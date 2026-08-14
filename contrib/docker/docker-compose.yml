@@ -44,7 +44,20 @@ services:
       - MULLVAD_LOCATION=${MULLVAD_LOCATION:-ca}
       - MULLVAD_PRIVATE_KEY=${MULLVAD_PRIVATE_KEY:-}
       - MULLVAD_ADDRESS=${MULLVAD_ADDRESS:-}
-      - MULLVAD_KILLSWITCH=${MULLVAD_KILLSWITCH:-1}
+      # --- Generic WireGuard egress (any provider) ---------------------------
+      # Alternative to Mullvad. Either drop a wg-quick config at
+      # /config/wireguard/wg0.conf (auto-detected, zero env needed), point
+      # WIREGUARD_CONF at one, or pass the fields directly. Takes precedence
+      # over Mullvad when set. IPv4-only. See README "Generic WireGuard".
+      - WIREGUARD_CONF=${WIREGUARD_CONF:-}
+      - WG_PRIVATE_KEY=${WG_PRIVATE_KEY:-}
+      - WG_ADDRESS=${WG_ADDRESS:-}
+      - WG_PEER_PUBLIC_KEY=${WG_PEER_PUBLIC_KEY:-}
+      - WG_ENDPOINT=${WG_ENDPOINT:-}
+      - WG_DNS=${WG_DNS:-}
+      # Kill switch applies to whichever provider is active (MULLVAD_KILLSWITCH
+      # still honored as a legacy alias).
+      - VPN_KILLSWITCH=${VPN_KILLSWITCH:-${MULLVAD_KILLSWITCH:-1}}
     # Persistent state — ONE mount. The entrypoint symlinks every stateful
     # location (Mullvad key, tool caches/DBs, nuclei templates, msf db, server
     # workspace) into /config, so a single appdata folder persists all of it.

@@ -86,6 +86,14 @@ if mkdir -p "$CONFIG_DIR" 2>/dev/null && [ -w "$CONFIG_DIR" ]; then
     # volume so the registered key is reused instead of burning account slots.
     export MULLVAD_STATE_DIR="${MULLVAD_STATE_DIR:-$CONFIG_DIR/mullvad}"
     mkdir -p "$MULLVAD_STATE_DIR"
+    # Generic WireGuard convenience: if no VPN env is set but a wg-quick config
+    # was dropped at $CONFIG_DIR/wireguard/wg0.conf, use it automatically.
+    if [ -z "${WIREGUARD_CONF:-}" ] && [ -z "${WG_PRIVATE_KEY:-}" ] \
+       && [ -z "${MULLVAD_ACCOUNT:-}" ] && [ -z "${MULLVAD_PRIVATE_KEY:-}" ] \
+       && [ -f "$CONFIG_DIR/wireguard/wg0.conf" ]; then
+        export WIREGUARD_CONF="$CONFIG_DIR/wireguard/wg0.conf"
+        log "found $WIREGUARD_CONF — enabling generic WireGuard egress"
+    fi
     log "persistent state linked under $CONFIG_DIR"
 else
     log "WARN: $CONFIG_DIR not writable — state will NOT persist across restarts (mount a volume/appdata folder at $CONFIG_DIR)"
@@ -98,8 +106,13 @@ fi
 # Fail closed: if the VPN is requested but cannot come up, refuse to start
 # rather than leak un-tunneled egress.
 # ---------------------------------------------------------------------------
-if [ -n "${MULLVAD_ACCOUNT:-}" ] || [ -n "${MULLVAD_PRIVATE_KEY:-}" ]; then
-    log "configuring Mullvad VPN egress (location=${MULLVAD_LOCATION:-ca})..."
+if [ -n "${MULLVAD_ACCOUNT:-}" ] || [ -n "${MULLVAD_PRIVATE_KEY:-}" ] \
+   || [ -n "${WIREGUARD_CONF:-}" ] || [ -n "${WG_PRIVATE_KEY:-}" ]; then
+    if [ -n "${WIREGUARD_CONF:-}" ] || [ -n "${WG_PRIVATE_KEY:-}" ]; then
+        log "configuring generic WireGuard VPN egress..."
+    else
+        log "configuring Mullvad VPN egress (location=${MULLVAD_LOCATION:-ca})..."
+    fi
     if /usr/local/bin/vpn-up.sh; then
         log "VPN egress active — all container-initiated traffic is tunneled"
     else
