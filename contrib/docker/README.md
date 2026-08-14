@@ -112,6 +112,13 @@ OPENAPI=true MCPO_API_KEY='choose-a-long-secret' docker compose up -d
 # then open http://localhost:8000/docs
 ```
 
+**Unraid** — an Unraid Community-Applications template is provided at
+[`unraid/hexstrike-ai-mcp.xml`](unraid/hexstrike-ai-mcp.xml). Add it via
+*Docker → Add Container → Template* (or point CA's "Install from URL" at the raw
+file). It publishes only the front-end (8000), maps `/config` to
+`/mnt/user/appdata/hexstrike-ai`, includes `/dev/net/tun` + the required
+capabilities/sysctl/shm, and exposes the VPN and transport options as fields.
+
 ### Ports
 
 | Port | Service | Purpose |

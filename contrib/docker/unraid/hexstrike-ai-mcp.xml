@@ -1,0 +1,122 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>hexstrike-ai-mcp</Name>
+  <Repository>ghcr.io/robertcoop/hexstrike-ai-mcp:latest</Repository>
+  <Registry>https://github.com/RobertCoop/hexstrike-ai/pkgs/container/hexstrike-ai-mcp</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/0x4m4/hexstrike-ai/issues</Support>
+  <Project>https://github.com/0x4m4/hexstrike-ai</Project>
+  <Overview>HexStrike-AI exposes a large Kali offensive-security toolkit (nmap, nuclei, ffuf, metasploit, ghidra, volatility3, and ~120 more) as a Streamable HTTP MCP server so an AI agent can drive it. Default transport is an MCP server at http://[IP]:[PORT]/mcp; set OPENAPI=true for an OpenAPI/Swagger UI at /docs (optionally bearer-key gated with MCPO_API_KEY).
+
+SECURITY: the internal Flask tool backend on port 8888 is an UNAUTHENTICATED arbitrary-command + file surface. This template intentionally does NOT publish 8888 — leave it internal to the container. Only expose the front-end (8000) to hosts you trust.
+
+Persistence: everything stateful (VPN key, tool caches/DBs, nuclei templates, msf db, server workspace) is symlinked into one /config mount, so a single appdata folder persists it all.
+
+Optional VPN egress: route ALL container-initiated traffic through Mullvad or any WireGuard provider while the published port stays reachable (split routing + kill switch). Set MULLVAD_ACCOUNT, or drop a wg-quick config at /config/wireguard/wg0.conf (auto-detected), or set the WG_* vars. Requires the /dev/net/tun device (included) plus NET_ADMIN/NET_RAW (added via Extra Parameters).
+
+Self-check: `docker exec hexstrike-ai-mcp hexstrike-doctor` reports tool availability.</Overview>
+  <Category>Tools: Network:Other Productivity:</Category>
+  <WebUI>http://[IP]:[PORT:8000]/docs</WebUI>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/0x4m4/hexstrike-ai/master/assets/hexstrike-logo.png</Icon>
+  <ExtraParams>--cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.conf.all.src_valid_mark=1 --shm-size=2g</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Description>HexStrike-AI offensive-security toolkit exposed as a Streamable HTTP MCP server (or OpenAPI via mcpo) on Kali, with optional Mullvad/WireGuard VPN egress and single-mount persistence.</Description>
+  <Networking>
+    <Mode>bridge</Mode>
+    <Publish>
+      <Port>
+        <HostPort>8000</HostPort>
+        <ContainerPort>8000</ContainerPort>
+        <Protocol>tcp</Protocol>
+      </Port>
+    </Publish>
+  </Networking>
+  <Data>
+    <Volume>
+      <HostDir>/mnt/user/appdata/hexstrike-ai</HostDir>
+      <ContainerDir>/config</ContainerDir>
+      <Mode>rw</Mode>
+    </Volume>
+  </Data>
+  <Devices>
+    <Device>/dev/net/tun</Device>
+  </Devices>
+  <Environment/>
+
+  <!-- Published front-end port. 8888 (Flask backend) is deliberately NOT mapped. -->
+  <Config Name="WebUI / MCP port" Target="8000" Default="8000" Mode="tcp"
+    Description="Front-end port. Default transport is a Streamable HTTP MCP server at /mcp; with OPENAPI=true it serves an OpenAPI/Swagger UI at /docs. The Flask tool backend (8888) is an UNAUTHENTICATED remote-command surface and is intentionally left unpublished."
+    Type="Port" Display="always" Required="true" Mask="false">8000</Config>
+
+  <!-- Single persistent appdata mount -->
+  <Config Name="Appdata (/config)" Target="/config" Default="/mnt/user/appdata/hexstrike-ai" Mode="rw"
+    Description="One persistent mount holding the VPN key, tool caches and databases, nuclei templates, the metasploit db, and the server workspace. Drop a wg-quick config at wireguard/wg0.conf inside this folder to auto-enable VPN egress."
+    Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/hexstrike-ai</Config>
+
+  <!-- TUN device for VPN egress -->
+  <Config Name="TUN device (VPN)" Target="/dev/net/tun" Default="/dev/net/tun" Mode=""
+    Description="Required only when using Mullvad/WireGuard VPN egress; harmless otherwise. The host must have the wireguard kernel module."
+    Type="Device" Display="advanced" Required="false" Mask="false">/dev/net/tun</Config>
+
+  <!-- Allow remote MCP clients (Host-header / DNS-rebinding validation) -->
+  <Config Name="Allow non-localhost clients (MCP_DISABLE_DNS_REBINDING_PROTECTION)" Target="MCP_DISABLE_DNS_REBINDING_PROTECTION" Default="true" Mode=""
+    Description="Default-mode (MCP) only. FastMCP validates the Host header and rejects non-localhost clients. Set true (recommended on Unraid, where you connect from another machine) to accept remote clients. Set empty to keep the protection on."
+    Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+
+  <!-- Transport toggle -->
+  <Config Name="OpenAPI mode (OPENAPI)" Target="OPENAPI" Default="" Mode=""
+    Description="Leave empty for the default Streamable HTTP MCP server (endpoint /mcp). Set to true to expose OpenAPI via mcpo instead (Swagger docs at /docs)."
+    Type="Variable" Display="always" Required="false" Mask="false"></Config>
+
+  <!-- OpenAPI bearer key -->
+  <Config Name="OpenAPI API key (MCPO_API_KEY)" Target="MCPO_API_KEY" Default="" Mode=""
+    Description="OPENAPI mode only: require this bearer key on every request. Leave empty for an open endpoint. Ignored in default MCP mode."
+    Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+
+  <!-- ===== Mullvad VPN egress (optional) ===== -->
+  <Config Name="Mullvad account (MULLVAD_ACCOUNT)" Target="MULLVAD_ACCOUNT" Default="" Mode=""
+    Description="Set to route ALL container-initiated traffic through Mullvad WireGuard. A key is registered on first start and persisted under /config/mullvad for reuse. Empty = no Mullvad."
+    Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Mullvad location (MULLVAD_LOCATION)" Target="MULLVAD_LOCATION" Default="ca" Mode=""
+    Description="Exit location: country code (e.g. ca), city code, or a full relay hostname (e.g. ca-tor-wg-001)."
+    Type="Variable" Display="advanced" Required="false" Mask="false">ca</Config>
+  <Config Name="Mullvad private key (MULLVAD_PRIVATE_KEY)" Target="MULLVAD_PRIVATE_KEY" Default="" Mode=""
+    Description="Optional: reuse a pre-registered WireGuard private key instead of registering one (Mullvad caps keys per account). Requires MULLVAD_ADDRESS too."
+    Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Mullvad address (MULLVAD_ADDRESS)" Target="MULLVAD_ADDRESS" Default="" Mode=""
+    Description="The tunnel address that pairs with MULLVAD_PRIVATE_KEY (e.g. 10.x.x.x/32)."
+    Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <!-- ===== Generic WireGuard egress (any provider) ===== -->
+  <Config Name="WireGuard config path (WIREGUARD_CONF)" Target="WIREGUARD_CONF" Default="" Mode=""
+    Description="Alternative to Mullvad. Path to a wg-quick .conf inside the container, e.g. /config/wireguard/my.conf. (A file at /config/wireguard/wg0.conf is auto-detected even if this is empty.) Takes precedence over Mullvad. IPv4-only."
+    Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="WireGuard private key (WG_PRIVATE_KEY)" Target="WG_PRIVATE_KEY" Default="" Mode=""
+    Description="Generic WireGuard: client private key (overrides the .conf Interface.PrivateKey)."
+    Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="WireGuard address (WG_ADDRESS)" Target="WG_ADDRESS" Default="" Mode=""
+    Description="Generic WireGuard: client tunnel address incl. CIDR, e.g. 10.2.0.2/32."
+    Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="WireGuard peer public key (WG_PEER_PUBLIC_KEY)" Target="WG_PEER_PUBLIC_KEY" Default="" Mode=""
+    Description="Generic WireGuard: server public key (overrides the .conf Peer.PublicKey)."
+    Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="WireGuard endpoint (WG_ENDPOINT)" Target="WG_ENDPOINT" Default="" Mode=""
+    Description="Generic WireGuard: server host:port, e.g. vpn.example.com:51820."
+    Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="WireGuard DNS (WG_DNS)" Target="WG_DNS" Default="" Mode=""
+    Description="Generic WireGuard: in-tunnel DNS server. Optional; if empty, DNS is left as-is (queries still traverse the full tunnel)."
+    Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <!-- Kill switch -->
+  <Config Name="VPN kill switch (VPN_KILLSWITCH)" Target="VPN_KILLSWITCH" Default="1" Mode=""
+    Description="1 (default) drops any egress not through the VPN tunnel, so tools can never leak the host IP if the tunnel drops. 0 disables it (not recommended). Only relevant when a VPN is configured."
+    Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+</Container>
