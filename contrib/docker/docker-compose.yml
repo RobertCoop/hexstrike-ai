@@ -30,6 +30,11 @@ services:
       # for an open endpoint; ignored in the default MCP mode. From the host:
       #   MCPO_API_KEY=... OPENAPI=true docker compose up
       - MCPO_API_KEY=${MCPO_API_KEY:-}
+      # Default (MCP) mode only: FastMCP's streamable-http transport validates
+      # the Host header (DNS-rebinding protection) and rejects non-localhost
+      # clients. Set to true when this port is reached from other hosts (e.g. a
+      # remote Docker host). Leave unset to keep the protection on.
+      - MCP_DISABLE_DNS_REBINDING_PROTECTION=${MCP_DISABLE_DNS_REBINDING_PROTECTION:-}
       # --- Mullvad VPN egress (optional) -------------------------------------
       # Set MULLVAD_ACCOUNT to route ALL container-initiated traffic through
       # Mullvad WireGuard. MULLVAD_LOCATION defaults to "ca" (Canada); it may
@@ -40,6 +45,17 @@ services:
       - MULLVAD_PRIVATE_KEY=${MULLVAD_PRIVATE_KEY:-}
       - MULLVAD_ADDRESS=${MULLVAD_ADDRESS:-}
       - MULLVAD_KILLSWITCH=${MULLVAD_KILLSWITCH:-1}
+    # Persistent state — ONE mount. The entrypoint symlinks every stateful
+    # location (Mullvad key, tool caches/DBs, nuclei templates, msf db, server
+    # workspace) into /config, so a single appdata folder persists all of it.
+    # Without it, each restart loses the Mullvad key (re-registered until the
+    # account's key slots fill and it fails) and re-downloads large tool data
+    # (nuclei templates, trivy vuln DB, ...). Swap the named volume for a host
+    # path to use your own appdata dir, e.g.:
+    #   - /mnt/user/appdata/hexstrike:/config     # Unraid
+    #   - ./appdata:/config                        # local folder
+    volumes:
+      - hexstrike-config:/config
     # WireGuard needs a tun device + the ability to set the src_valid_mark
     # sysctl for policy routing. (The host must have the wireguard module.)
     devices:
@@ -55,3 +71,9 @@ services:
     cap_add:
       - NET_ADMIN
       - NET_RAW
+
+# Single named volume holding /config (all persistent state). `docker compose
+# down` keeps it; `docker compose down -v` deletes it. Replace the /config mount
+# above with a host path to use an external appdata folder instead.
+volumes:
+  hexstrike-config:

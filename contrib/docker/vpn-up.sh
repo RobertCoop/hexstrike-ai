@@ -43,16 +43,39 @@ TABLE="100"
 
 # --- 1. Obtain a WireGuard key + tunnel address (these calls need normal egress,
 #        so they run BEFORE the killswitch is installed) -----------------------
+# Precedence: explicit env (MULLVAD_PRIVATE_KEY/ADDRESS) > persisted state file >
+# fresh registration. Mullvad caps WireGuard keys per account, so registering a
+# NEW key on every container start eventually fails ("too many keys"). Persist
+# the first registered key to MULLVAD_STATE_DIR (mount a volume there) and reuse
+# it across restarts instead of burning a fresh account slot each time.
+STATE_DIR="${MULLVAD_STATE_DIR:-/var/lib/hexstrike/mullvad}"
+KEY_FILE="$STATE_DIR/private.key"
+ADDR_FILE="$STATE_DIR/address"
+
 if [ -n "$PROVIDED_KEY" ] && [ -n "${MULLVAD_ADDRESS:-}" ]; then
     PRIV="$PROVIDED_KEY"; ADDR="$MULLVAD_ADDRESS"
-    log "using provided WireGuard key + address (no registration)"
+    log "using provided WireGuard key + address from env (no registration)"
+elif [ -s "$KEY_FILE" ] && [ -s "$ADDR_FILE" ]; then
+    PRIV="$(cat "$KEY_FILE")"; ADDR="$(cat "$ADDR_FILE")"
+    log "reusing persisted WireGuard key + address from $STATE_DIR (no registration)"
 else
     [ -n "$ACCOUNT" ] || { log "ERROR: MULLVAD_ACCOUNT required to register a key"; exit 1; }
     PRIV="$(wg genkey)"; PUB="$(printf '%s' "$PRIV" | wg pubkey)"
-    log "registering ephemeral WireGuard key with Mullvad..."
+    log "registering new WireGuard key with Mullvad..."
     ADDR="$(curl -sSf --retry 3 --retry-delay 2 --max-time 30 \
                  "$API/wg" -d account="$ACCOUNT" --data-urlencode pubkey="$PUB")" \
         || { log "ERROR: Mullvad key registration failed (bad/expired account?)"; exit 1; }
+    # Persist so subsequent restarts reuse this key instead of registering a new
+    # one (which would consume another of the account's limited key slots).
+    if mkdir -p "$STATE_DIR" 2>/dev/null; then
+        if ( umask 077; printf '%s' "$PRIV" > "$KEY_FILE" && printf '%s' "$ADDR" > "$ADDR_FILE" ); then
+            log "persisted WireGuard key to $STATE_DIR (will be reused on restart)"
+        else
+            log "WARN: could not write WireGuard key to $STATE_DIR — will re-register next start"
+        fi
+    else
+        log "WARN: $STATE_DIR not writable — mount a volume there to persist the key across restarts"
+    fi
 fi
 ADDR4="$(printf '%s' "$ADDR" | tr ',' '\n' | grep -E '^[0-9]+\.' | head -1 || true)"
 [ -n "$ADDR4" ] || { log "ERROR: no IPv4 tunnel address from Mullvad (got: $ADDR)"; exit 1; }

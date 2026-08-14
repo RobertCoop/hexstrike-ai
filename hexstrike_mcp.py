@@ -274,7 +274,30 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
     Returns:
         Configured FastMCP instance
     """
-    mcp = FastMCP("hexstrike-ai-mcp")
+    # DNS-rebinding protection: FastMCP's streamable-http transport validates
+    # the Host header and by default only permits localhost, so a client
+    # connecting to a Docker-published port from another host is rejected. When
+    # the server is *intentionally* exposed externally (e.g. a Docker host that
+    # accepts connections from other machines), set
+    # MCP_DISABLE_DNS_REBINDING_PROTECTION=true to turn that check off. Default
+    # (unset) keeps the protection on, matching upstream behavior.
+    mcp_kwargs: Dict[str, Any] = {}
+    if os.environ.get("MCP_DISABLE_DNS_REBINDING_PROTECTION", "").strip().lower() in ("1", "true", "yes", "on"):
+        try:
+            from mcp.server.transport_security import TransportSecuritySettings
+            mcp_kwargs["transport_security"] = TransportSecuritySettings(
+                enable_dns_rebinding_protection=False
+            )
+            logger.warning(
+                "🔓 DNS-rebinding protection DISABLED (MCP_DISABLE_DNS_REBINDING_PROTECTION set) — "
+                "Host-header validation is off; only do this behind a trusted network/proxy"
+            )
+        except Exception as e:
+            logger.warning(
+                f"⚠️  Could not disable DNS-rebinding protection "
+                f"(TransportSecuritySettings unavailable: {e}); continuing with FastMCP defaults"
+            )
+    mcp = FastMCP("hexstrike-ai-mcp", **mcp_kwargs)
 
     # ============================================================================
     # CORE NETWORK SCANNING TOOLS

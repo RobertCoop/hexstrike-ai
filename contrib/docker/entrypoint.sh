@@ -51,6 +51,47 @@ trap cleanup TERM INT EXIT
 export HEXSTRIKE_PORT
 
 # ---------------------------------------------------------------------------
+# Persistent state via a SINGLE mount ($CONFIG_DIR, default /config).
+# Everything that must survive restarts/rebuilds — the Mullvad WireGuard key,
+# tool caches & databases, nuclei templates, the server's file workspace and
+# built venvs — lives at a tool's own default path scattered across /root and
+# /tmp. We relocate each into a subdir of $CONFIG_DIR and leave a symlink
+# behind, so mounting one appdata folder at $CONFIG_DIR persists all of it.
+# No-op-safe if nothing is mounted (writes land in the container's own layer).
+# ---------------------------------------------------------------------------
+CONFIG_DIR="${CONFIG_DIR:-/config}"
+link_state() {
+    # $1 = the path a tool uses by default; $2 = its subdir name under CONFIG_DIR
+    local src="$1" dst="$CONFIG_DIR/$2"
+    mkdir -p "$dst"
+    if [ -e "$src" ] && [ ! -L "$src" ]; then
+        # First run with pre-existing content (baked or previously created):
+        # migrate it into the volume once, then replace with the symlink.
+        cp -a "$src/." "$dst/" 2>/dev/null || true
+        rm -rf "$src"
+    fi
+    mkdir -p "$(dirname "$src")"
+    ln -sfn "$dst" "$src"
+}
+if mkdir -p "$CONFIG_DIR" 2>/dev/null && [ -w "$CONFIG_DIR" ]; then
+    link_state /root/.config          dot-config         # subfinder/amass/httpx/nuclei/theHarvester config + API keys
+    link_state /root/.cache           cache              # trivy vuln DB and other tool caches
+    link_state /root/.pdtm            pdtm               # ProjectDiscovery tool-manager state
+    link_state /root/.msf4            msf4               # metasploit db / loot / creds / history
+    link_state /root/.recon-ng        recon-ng           # recon-ng workspaces + keys
+    link_state /root/nuclei-templates nuclei-templates   # nuclei templates (large, auto-updated)
+    link_state /tmp/hexstrike_files   hexstrike_files    # server file-operations workspace
+    link_state /tmp/hexstrike_envs    hexstrike_envs     # server-built python venvs (expensive to rebuild)
+    # Mullvad key/address: vpn-up.sh honors MULLVAD_STATE_DIR — point it at the
+    # volume so the registered key is reused instead of burning account slots.
+    export MULLVAD_STATE_DIR="${MULLVAD_STATE_DIR:-$CONFIG_DIR/mullvad}"
+    mkdir -p "$MULLVAD_STATE_DIR"
+    log "persistent state linked under $CONFIG_DIR"
+else
+    log "WARN: $CONFIG_DIR not writable — state will NOT persist across restarts (mount a volume/appdata folder at $CONFIG_DIR)"
+fi
+
+# ---------------------------------------------------------------------------
 # VPN egress (optional): route ALL outbound traffic through Mullvad WireGuard,
 # while the published mcpo port stays reachable (vpn-up.sh does the split
 # routing). No-op unless MULLVAD_ACCOUNT (or MULLVAD_PRIVATE_KEY) is set.
@@ -87,7 +128,12 @@ for i in $(seq 1 60); do
         log "WARNING: hexstrike_server exited during startup"
         break
     fi
-    if curl -fsS "http://127.0.0.1:${HEXSTRIKE_PORT}/health" >/dev/null 2>&1; then
+    # Probe a LIGHTWEIGHT endpoint, not /health: /health runs `which <tool>`
+    # across ~120 tools on every call, so polling it each second floods the log
+    # with the full tool-detection sweep. /api/cache/stats proves Flask is
+    # serving without that sweep. (The MCP client still calls /health once at
+    # its own startup to log tool availability.)
+    if curl -fsS "http://127.0.0.1:${HEXSTRIKE_PORT}/api/cache/stats" >/dev/null 2>&1; then
         healthy=1
         log "Flask API healthy after ${i}s"
         break

@@ -473,12 +473,16 @@ RUN chmod +x /entrypoint.sh
 
 EXPOSE 8000 8888
 
-# Mode-agnostic: the Flask backend /health must be 200 (a dead backend makes
-# every tool 500 even while the front-end serves), AND the exposed port must be
-# answering — mcpo (/docs) or the streamable-http MCP server (/mcp) both reply
-# there, so a plain connect check (any HTTP status) works for both transports.
+# Mode-agnostic: the Flask backend must be up (a dead backend makes every tool
+# 500 even while the front-end serves), AND the exposed port must be answering —
+# mcpo (/docs) or the streamable-http MCP server (/mcp) both reply there, so a
+# plain connect check (any HTTP status) works for both transports.
+# NB: probe /api/cache/stats, NOT /health — /health runs `which <tool>` across
+# ~120 tools on every call, so a 30s healthcheck against it would flood the
+# container log with the full tool-detection sweep every 30s. cache/stats is a
+# cheap liveness signal for the same Flask backend.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=5 \
-    CMD curl -fsS http://127.0.0.1:8888/health >/dev/null \
+    CMD curl -fsS http://127.0.0.1:8888/api/cache/stats >/dev/null \
         && curl -s -o /dev/null http://127.0.0.1:8000/ || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

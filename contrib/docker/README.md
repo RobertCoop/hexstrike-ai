@@ -125,6 +125,7 @@ OPENAPI=true MCPO_API_KEY='choose-a-long-secret' docker compose up -d
 |-----|---------|---------|
 | `OPENAPI` | *(false)* | *(false)* = Streamable HTTP MCP server at `/mcp` (**default**). `true` = OpenAPI via mcpo at `/docs`. See [Transports](#transports-mcp-default-vs-openapi). |
 | `MCPO_API_KEY` | *(empty)* | **OPENAPI mode only.** If set, mcpo requires `Authorization: Bearer <key>` on every request. If empty, the endpoint is **unauthenticated**. Ignored in the default MCP mode (which has no built-in auth). |
+| `MCP_DISABLE_DNS_REBINDING_PROTECTION` | *(false)* | **Default (MCP) mode only.** FastMCP's streamable-http transport validates the `Host` header (DNS-rebinding protection) and by default only accepts `localhost`, so a client connecting to the published port **from another host is rejected**. Set to `true` (`1`/`yes`/`on`) when the server is intentionally reached from other machines. Ignored in `OPENAPI` mode. Only disable it behind a trusted network/proxy. |
 | `PORT` | `8000` | Exposed front-end port (the MCP server or mcpo). `MCPO_PORT` is accepted as a legacy alias. |
 | `HEXSTRIKE_PORT` | `8888` | Flask API port. |
 
@@ -158,6 +159,55 @@ docker run -d --env-file .env -p 8334:8000 \
   `--headless=new` `--disable-dev-shm-usage`. Selenium is pointed at the
   **system** `/usr/bin/chromedriver` (`CHROMEDRIVER` env) so it works offline
   and never downloads a driver via webdriver-manager.
+
+---
+
+## Persistent data — one `/config` mount
+
+All state that must survive restarts and image rebuilds is consolidated under a
+**single** in-container directory, **`/config`**. On startup `entrypoint.sh`
+symlinks each tool's own default location into a subdir of `/config`, so you
+mount just one appdata folder and everything persists:
+
+```bash
+# compose: the default named volume, or point it at a host appdata folder
+#   - /mnt/user/appdata/hexstrike:/config   # Unraid
+#   - ./appdata:/config                      # local folder
+docker compose up -d
+
+# plain docker
+docker run -d --name hexstrike-ai-mcp -p 8000:8000 \
+  -v /mnt/user/appdata/hexstrike:/config \
+  --shm-size=2g --cap-add=NET_ADMIN --cap-add=NET_RAW \
+  hexstrike-ai-mcp:latest
+```
+
+What lands under `/config`:
+
+| `/config` subdir | Relocated from | Contents |
+|------------------|----------------|----------|
+| `mullvad/` | (Mullvad state dir) | Registered WireGuard **private key + address** — reused across restarts (see below) |
+| `nuclei-templates/` | `/root/nuclei-templates` | nuclei templates (large, auto-updated) |
+| `dot-config/` | `/root/.config` | subfinder / amass / httpx / nuclei / theHarvester config + API keys |
+| `cache/` | `/root/.cache` | trivy vuln DB and other tool caches |
+| `pdtm/` | `/root/.pdtm` | ProjectDiscovery tool-manager state |
+| `msf4/` | `/root/.msf4` | metasploit db / loot / creds / history |
+| `recon-ng/` | `/root/.recon-ng` | recon-ng workspaces + keys |
+| `hexstrike_files/` | `/tmp/hexstrike_files` | server file-operations workspace |
+| `hexstrike_envs/` | `/tmp/hexstrike_envs` | server-built python venvs (expensive to rebuild) |
+
+Existing content at any of those paths is migrated into `/config` once on first
+run, then replaced with the symlink. If nothing is mounted at `/config` the
+container still runs — writes just land in its ephemeral layer and are lost on
+`docker rm`. Override the location with `CONFIG_DIR` (defaults to `/config`).
+
+> **Mullvad key persistence.** Previously the container registered a **new**
+> WireGuard key with Mullvad on every start; Mullvad caps keys per account, so
+> after a handful of restarts registration failed and the container refused to
+> start. Now the key is registered **once** and saved to `/config/mullvad/`,
+> then reused on every subsequent start. Delete `/config/mullvad/` to force a
+> fresh registration. Supplying `MULLVAD_PRIVATE_KEY`+`MULLVAD_ADDRESS` still
+> overrides both and skips registration entirely.
 
 ---
 
@@ -213,8 +263,11 @@ relay. Inbound requests to `:8334` are answered directly (not via the VPN) using
 policy routing, so the API keeps working.
 
 **How it works** (`vpn-up.sh`, run by the entrypoint before the app starts):
-1. Registers an ephemeral WireGuard key with the Mullvad account (or reuses one
-   you supply), and selects an active relay for `MULLVAD_LOCATION`.
+1. Uses a persisted WireGuard key from `MULLVAD_STATE_DIR` (`/config/mullvad`
+   when `/config` is mounted) if present; otherwise registers one with the
+   Mullvad account and saves it there for reuse. A key you supply via
+   `MULLVAD_PRIVATE_KEY`+`MULLVAD_ADDRESS` overrides both. Then selects an
+   active relay for `MULLVAD_LOCATION`.
 2. Brings up `wg0` and sets the **default route** through it; pins the tunnel's
    own encrypted packets to the real interface so they don't recurse.
 3. **Split routing for inbound:** connections arriving on the published port are
@@ -231,7 +284,8 @@ policy routing, so the API keeps working.
 |-----|---------|---------|
 | `MULLVAD_ACCOUNT` | *(empty)* | Mullvad account number. **Set this to enable the VPN.** Empty = no VPN. |
 | `MULLVAD_LOCATION` | `ca` | Exit location: country code (`ca`), city code (e.g. `mtr`), or a full relay hostname (e.g. `ca-tor-wg-001`). |
-| `MULLVAD_PRIVATE_KEY` / `MULLVAD_ADDRESS` | *(empty)* | Optional: reuse a pre-registered WireGuard key + tunnel address instead of registering a fresh one each start (Mullvad limits keys per account). |
+| `MULLVAD_PRIVATE_KEY` / `MULLVAD_ADDRESS` | *(empty)* | Optional: reuse a pre-registered WireGuard key + tunnel address instead of registering one (Mullvad limits keys per account). Overrides the persisted key. |
+| `MULLVAD_STATE_DIR` | `/config/mullvad` | Where the registered key + address are saved and reused across restarts. Defaults under `/config` when the entrypoint relocates it; otherwise `/var/lib/hexstrike/mullvad`. |
 | `MULLVAD_DNS` | `10.64.0.1` | In-tunnel DNS resolver. |
 | `MULLVAD_KILLSWITCH` | `1` | `1` = block all non-tunnel egress. `0` = allow (not recommended). |
 
@@ -265,6 +319,12 @@ Point any Streamable HTTP MCP client at the `/mcp` endpoint — e.g. in a client
 
 The default mode has no built-in auth; put it behind the VPN, a reverse proxy,
 or loopback if the port is reachable by anything untrusted.
+
+> If the client connects from **another host** and gets its requests rejected
+> (FastMCP validates the `Host` header for DNS-rebinding protection and only
+> accepts `localhost` by default), start the container with
+> `MCP_DISABLE_DNS_REBINDING_PROTECTION=true`. Only do this behind a trusted
+> network/proxy. Connecting over `localhost`/loopback needs no such flag.
 
 ### Open WebUI / OpenAPI clients (`OPENAPI=true`)
 
