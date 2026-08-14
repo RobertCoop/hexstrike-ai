@@ -12,6 +12,9 @@ build time (the Dockerfile git-clones the server, so edits must run here).
   3. Throughput tuning: give nikto sane defaults (it otherwise runs bare, with
      DNS lookups and no time cap), raise the multi-tool workflow parallelism
      cap, and bump conservative default thread counts (gobuster, sqlmap).
+  4. Logging: stop writing an unbounded hexstrike.log file inside the container
+     on top of stdout (double I/O for no benefit). Log to stdout only unless
+     HEXSTRIKE_LOG_FILE is set to a path.
 """
 import re
 import sys
@@ -72,6 +75,15 @@ src = must_replace(src, 'base_command += " --threads=5"',
                    'base_command += " --threads=20"', "gobuster threads")
 src = must_replace(src, "sqlmap --batch --level 3 --risk 2 --threads 5",
                    "sqlmap --batch --level 3 --risk 2 --threads 10", "sqlmap threads")
+
+# --- 4. don't write an unbounded log file inside the container by default ----
+src = must_replace(
+    src,
+    "logging.FileHandler('hexstrike.log')",
+    '*([logging.FileHandler(os.environ["HEXSTRIKE_LOG_FILE"])] '
+    'if os.environ.get("HEXSTRIKE_LOG_FILE") else [])',
+    "hexstrike.log file handler",
+)
 
 open(path, "w").write(src)
 print("patch-server: patched %s (timeout=900; un-listed %s; throughput tuned)"
