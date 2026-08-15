@@ -184,12 +184,18 @@ fi
 # ---------------------------------------------------------------------------
 resolve_peer() {
     if [ "$MODE" = "mullvad" ]; then
-        log "selecting Mullvad WireGuard relay for location '$LOCATION'..."
+        # Effective location: a persisted runtime choice (set by `newip <loc>`)
+        # overrides the baseline MULLVAD_LOCATION, so a location change requested
+        # at runtime also sticks for the watchdog's later reconnects.
+        local _loc
+        _loc="$(cat "$STATE_DIR/current_location" 2>/dev/null || true)"
+        [ -n "$_loc" ] || _loc="$LOCATION"
+        log "selecting Mullvad WireGuard relay for location '$_loc'..."
         curl -sSf --retry 3 --retry-delay 2 --max-time 30 \
              "$API/public/relays/wireguard/v1/" -o /tmp/mullvad-relays.json \
             || { log "ERROR: could not fetch Mullvad relay list"; return 1; }
         # All relays matching the location (hostname > country > city), deduped.
-        mapfile -t _relays < <(jq -r --arg loc "$LOCATION" '
+        mapfile -t _relays < <(jq -r --arg loc "$_loc" '
             [ .countries[] as $c | $c.cities[] as $ci | $ci.relays[]
               | {hostname, ip: .ipv4_addr_in, pub: .public_key, cc: $c.code, city: $ci.code} ]
             | ( map(select(.hostname == $loc))
@@ -197,7 +203,7 @@ resolve_peer() {
               + map(select(.city    == $loc)) )
             | unique_by(.hostname)
             | .[] | "\(.hostname) \(.ip) \(.pub)"' /tmp/mullvad-relays.json)
-        [ "${#_relays[@]}" -gt 0 ] || { log "ERROR: no Mullvad relay matches location '$LOCATION'"; return 1; }
+        [ "${#_relays[@]}" -gt 0 ] || { log "ERROR: no Mullvad relay matches location '$_loc'"; return 1; }
         # Rotate the exit IP: pick a relay DIFFERENT from the current one, at
         # random. This makes every reconnect / `newip` land on a fresh Mullvad
         # exit IP. The current relay is persisted so rotation holds across
@@ -213,7 +219,7 @@ resolve_peer() {
         SEL="${_pool[$((RANDOM % ${#_pool[@]}))]}"
         RHOST="${SEL%% *}"; _r="${SEL#* }"; RIP="${_r%% *}"; RPUB="${_r#* }"; RPORT="51820"
         ( umask 077; printf '%s' "$RHOST" > "$STATE_DIR/current_relay" ) 2>/dev/null || true
-        log "relay: $RHOST ($RIP)  [${#_relays[@]} candidate(s) for '$LOCATION']"
+        log "relay: $RHOST ($RIP)  [${#_relays[@]} candidate(s) for '$_loc']"
     else
         # Fixed endpoint; reuse the IP resolved during setup (DNS is gone once
         # the kill switch is up, so never re-resolve here).
@@ -316,13 +322,21 @@ _apply_tunnel() {
 if [ "${1:-}" = "reconnect" ] || [ "${1:-}" = "newip" ]; then
     if [ "${1:-}" = "newip" ]; then
         [ "$MODE" = "mullvad" ] || { log "newip: relay rotation is Mullvad-only (a generic WireGuard tunnel has one fixed endpoint)"; exit 1; }
+        # Optional location override ($2): a country code (e.g. "us"), city code,
+        # or relay hostname. Persisted so it also holds for later reconnects.
+        if [ -n "${2:-}" ]; then
+            mkdir -p "$STATE_DIR" 2>/dev/null || true
+            ( umask 077; printf '%s' "$2" > "$STATE_DIR/current_location" ) 2>/dev/null || true
+            log "newip: exit location set to '$2'"
+        fi
         _old_ip="$(curl -sf --max-time 8 https://am.i.mullvad.net/ip 2>/dev/null || true)"
     fi
     apply_tunnel || { log "ERROR: ${1} failed"; exit 1; }
     if [ "${1:-}" = "newip" ]; then
         _new_ip="$(curl -sf --max-time 8 https://am.i.mullvad.net/ip 2>/dev/null || true)"
-        log "🔄 new exit IP: ${_old_ip:-unknown} -> ${_new_ip:-unknown}  (relay $RHOST)"
-        printf 'old_ip=%s\nnew_ip=%s\nrelay=%s\n' "${_old_ip:-unknown}" "${_new_ip:-unknown}" "$RHOST"
+        _eff_loc="$(cat "$STATE_DIR/current_location" 2>/dev/null || echo "$LOCATION")"
+        log "🔄 new exit IP: ${_old_ip:-unknown} -> ${_new_ip:-unknown}  (relay $RHOST, location $_eff_loc)"
+        printf 'old_ip=%s\nnew_ip=%s\nrelay=%s\nlocation=%s\n' "${_old_ip:-unknown}" "${_new_ip:-unknown}" "$RHOST" "$_eff_loc"
     fi
     exit 0
 fi

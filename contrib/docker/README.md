@@ -360,6 +360,18 @@ hostname) so there's more than one relay to rotate between. Re-establishes are
 locked, so this is safe to run while the reconnect watchdog is active. (Mullvad
 only — a generic WireGuard tunnel has one fixed endpoint.)
 
+Pass a location to rotate into a specific country/city (persists for later
+reconnects too):
+
+```bash
+docker exec hexstrike-ai-mcp vpn-newip us      # or a city code (nyc) / relay host
+```
+
+The AI agent can drive this over MCP: **`get_ip_country_codes`** lists the valid
+country/city codes, and **`get_new_ip(country="us")`** rotates (blocking until the
+new tunnel is up) — so an agent can switch exit IP/country itself when a target
+starts blocking.
+
 ### VPN environment variables
 
 | Var | Default | Meaning |

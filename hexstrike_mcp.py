@@ -347,11 +347,11 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         return result
 
     @mcp.tool()
-    def get_new_ip() -> Dict[str, Any]:
+    def get_new_ip(country: str = "") -> Dict[str, Any]:
         """
         Request a fresh Mullvad VPN exit IP. Switches the tunnel to a DIFFERENT
-        Mullvad relay (for the configured MULLVAD_LOCATION) and BLOCKS until the
-        new connection is established, then returns the old and new exit IP.
+        Mullvad relay and BLOCKS until the new connection is established, then
+        returns the old and new exit IP.
 
         Use this when a target is rate-limiting or blocking the scan — Mullvad
         exit IPs are shared and frequently blocklisted, so rotating to a clean IP
@@ -359,28 +359,35 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         egress (MULLVAD_ACCOUNT set); a generic WireGuard tunnel has one fixed
         endpoint and cannot rotate.
 
+        Args:
+            country: Optional exit location — a Mullvad country code (e.g. "us"),
+                city code (e.g. "nyc"), or relay hostname (see get_ip_country_codes).
+                Empty = rotate within the current location. A location set here
+                persists (later auto-reconnects keep it).
+
         Returns:
-            {success, changed, old_ip, new_ip, relay} on success, or
+            {success, changed, old_ip, new_ip, relay, location} on success, or
             {success: False, error} if no VPN is configured or rotation failed.
         """
         import subprocess
-        logger.info(f"{HexStrikeColors.FIRE_RED}🔄 Requesting a new Mullvad exit IP...{HexStrikeColors.RESET}")
+        loc = (country or "").strip()
+        logger.info(f"{HexStrikeColors.FIRE_RED}🔄 Requesting a new Mullvad exit IP{f' in {loc}' if loc else ''}...{HexStrikeColors.RESET}")
+        cmd = ["/usr/local/bin/vpn-up.sh", "newip"]
+        if loc:
+            cmd.append(loc)
         try:
-            proc = subprocess.run(
-                ["/usr/local/bin/vpn-up.sh", "newip"],
-                capture_output=True, text=True, timeout=120,
-            )
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             logger.error(f"{HexStrikeColors.ERROR}❌ get_new_ip timed out{HexStrikeColors.RESET}")
             return {"success": False, "error": "IP rotation timed out after 120s"}
         except Exception as e:
             return {"success": False, "error": f"could not start IP rotation: {e}"}
 
-        # vpn-up.sh newip prints `old_ip=..`, `new_ip=..`, `relay=..` on stdout.
+        # vpn-up.sh newip prints `old_ip=..`, `new_ip=..`, `relay=..`, `location=..`.
         info: Dict[str, str] = {}
         for line in (proc.stdout or "").splitlines():
             key, sep, val = line.partition("=")
-            if sep and key in ("old_ip", "new_ip", "relay"):
+            if sep and key in ("old_ip", "new_ip", "relay", "location"):
                 info[key] = val.strip()
 
         new_ip = info.get("new_ip", "")
@@ -394,10 +401,52 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
                 "old_ip": old_ip or None,
                 "new_ip": new_ip,
                 "relay": info.get("relay"),
+                "location": info.get("location"),
             }
         err = (proc.stderr or proc.stdout or "").strip()[-1500:]
         logger.error(f"{HexStrikeColors.ERROR}❌ IP rotation failed{HexStrikeColors.RESET}")
         return {"success": False, "error": err or "IP rotation failed (is Mullvad VPN configured?)"}
+
+    @mcp.tool()
+    def get_ip_country_codes() -> Dict[str, Any]:
+        """
+        List the Mullvad exit locations available for VPN rotation, by polling
+        Mullvad's public relay endpoint. Use this to discover valid country/city
+        codes to pass to get_new_ip(country=...).
+
+        Returns:
+            {success, count, countries: [{country, code, relays, cities:[{city,
+            code, relays}]}]} sorted by country name, or {success: False, error}.
+        """
+        import requests
+        logger.info(f"{HexStrikeColors.FIRE_RED}🌍 Fetching Mullvad exit locations...{HexStrikeColors.RESET}")
+        try:
+            resp = requests.get(
+                "https://api.mullvad.net/public/relays/wireguard/v1/", timeout=20
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            logger.error(f"{HexStrikeColors.ERROR}❌ Could not fetch Mullvad relays: {e}{HexStrikeColors.RESET}")
+            return {"success": False, "error": f"could not fetch Mullvad relay list: {e}"}
+
+        countries = []
+        for c in data.get("countries", []):
+            cities = []
+            total = 0
+            for ci in c.get("cities", []):
+                n = len(ci.get("relays", []))
+                total += n
+                cities.append({"city": ci.get("name"), "code": ci.get("code"), "relays": n})
+            countries.append({
+                "country": c.get("name"),
+                "code": c.get("code"),
+                "relays": total,
+                "cities": cities,
+            })
+        countries.sort(key=lambda x: (x["country"] or ""))
+        logger.info(f"{HexStrikeColors.SUCCESS}✅ {len(countries)} Mullvad exit countries available{HexStrikeColors.RESET}")
+        return {"success": True, "count": len(countries), "countries": countries}
 
     @mcp.tool()
     def gobuster_scan(url: str, mode: str = "dir", wordlist: str = "/usr/share/wordlists/dirb/common.txt", additional_args: str = "") -> Dict[str, Any]:
