@@ -347,6 +347,59 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         return result
 
     @mcp.tool()
+    def get_new_ip() -> Dict[str, Any]:
+        """
+        Request a fresh Mullvad VPN exit IP. Switches the tunnel to a DIFFERENT
+        Mullvad relay (for the configured MULLVAD_LOCATION) and BLOCKS until the
+        new connection is established, then returns the old and new exit IP.
+
+        Use this when a target is rate-limiting or blocking the scan — Mullvad
+        exit IPs are shared and frequently blocklisted, so rotating to a clean IP
+        often unblocks it. Only works when the container is running Mullvad VPN
+        egress (MULLVAD_ACCOUNT set); a generic WireGuard tunnel has one fixed
+        endpoint and cannot rotate.
+
+        Returns:
+            {success, changed, old_ip, new_ip, relay} on success, or
+            {success: False, error} if no VPN is configured or rotation failed.
+        """
+        import subprocess
+        logger.info(f"{HexStrikeColors.FIRE_RED}🔄 Requesting a new Mullvad exit IP...{HexStrikeColors.RESET}")
+        try:
+            proc = subprocess.run(
+                ["/usr/local/bin/vpn-up.sh", "newip"],
+                capture_output=True, text=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            logger.error(f"{HexStrikeColors.ERROR}❌ get_new_ip timed out{HexStrikeColors.RESET}")
+            return {"success": False, "error": "IP rotation timed out after 120s"}
+        except Exception as e:
+            return {"success": False, "error": f"could not start IP rotation: {e}"}
+
+        # vpn-up.sh newip prints `old_ip=..`, `new_ip=..`, `relay=..` on stdout.
+        info: Dict[str, str] = {}
+        for line in (proc.stdout or "").splitlines():
+            key, sep, val = line.partition("=")
+            if sep and key in ("old_ip", "new_ip", "relay"):
+                info[key] = val.strip()
+
+        new_ip = info.get("new_ip", "")
+        if proc.returncode == 0 and new_ip and new_ip != "unknown":
+            old_ip = info.get("old_ip", "") or ""
+            changed = bool(old_ip) and old_ip != "unknown" and old_ip != new_ip
+            logger.info(f"{HexStrikeColors.SUCCESS}✅ New exit IP: {old_ip or '?'} -> {new_ip} (relay {info.get('relay', '?')}){HexStrikeColors.RESET}")
+            return {
+                "success": True,
+                "changed": changed,
+                "old_ip": old_ip or None,
+                "new_ip": new_ip,
+                "relay": info.get("relay"),
+            }
+        err = (proc.stderr or proc.stdout or "").strip()[-1500:]
+        logger.error(f"{HexStrikeColors.ERROR}❌ IP rotation failed{HexStrikeColors.RESET}")
+        return {"success": False, "error": err or "IP rotation failed (is Mullvad VPN configured?)"}
+
+    @mcp.tool()
     def gobuster_scan(url: str, mode: str = "dir", wordlist: str = "/usr/share/wordlists/dirb/common.txt", additional_args: str = "") -> Dict[str, Any]:
         """
         Execute Gobuster to find directories, DNS subdomains, or virtual hosts with enhanced logging.
