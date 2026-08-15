@@ -551,7 +551,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY contrib/docker/vpn-up.sh /usr/local/bin/vpn-up.sh
 COPY contrib/docker/hexstrike-doctor.sh /usr/local/bin/hexstrike-doctor
-RUN chmod +x /usr/local/bin/vpn-up.sh /usr/local/bin/hexstrike-doctor
+# `vpn-newip` — request a fresh Mullvad exit IP on demand:
+#   docker exec <container> vpn-newip
+RUN chmod +x /usr/local/bin/vpn-up.sh /usr/local/bin/hexstrike-doctor \
+ && printf '#!/bin/sh\nexec /usr/local/bin/vpn-up.sh newip "$@"\n' > /usr/local/bin/vpn-newip \
+ && chmod +x /usr/local/bin/vpn-newip
 
 # ---------------------------------------------------------------------------
 # Overlay the STREAMABLE_HTTP-aware hexstrike_mcp.py (this repo's root copy,

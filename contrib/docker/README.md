@@ -342,6 +342,24 @@ policy routing, so the API keeps working.
    not the tunnel, so tools can never leak your real IP. If the VPN is requested
    but fails to come up, the container refuses to start (fail-closed).
 
+### Rotating the exit IP
+
+Mullvad exit IPs are shared and often rate-limited/blocklisted by scan targets,
+so a fresh IP mid-engagement is useful. Request one on demand:
+
+```bash
+docker exec hexstrike-ai-mcp vpn-newip
+# 🔄 new exit IP: 198.51.100.7 -> 203.0.113.42  (relay ca-mtr-wg-104)
+```
+
+It re-establishes the tunnel onto a **different** relay for your `MULLVAD_LOCATION`
+(chosen at random, never the current one) and prints the before/after exit IP.
+The current relay is persisted under `/config/mullvad`, so rotation also holds
+across restarts. Widen `MULLVAD_LOCATION` to a country/city (not a single relay
+hostname) so there's more than one relay to rotate between. Re-establishes are
+locked, so this is safe to run while the reconnect watchdog is active. (Mullvad
+only — a generic WireGuard tunnel has one fixed endpoint.)
+
 ### VPN environment variables
 
 | Var | Default | Meaning |

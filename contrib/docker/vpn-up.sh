@@ -188,17 +188,32 @@ resolve_peer() {
         curl -sSf --retry 3 --retry-delay 2 --max-time 30 \
              "$API/public/relays/wireguard/v1/" -o /tmp/mullvad-relays.json \
             || { log "ERROR: could not fetch Mullvad relay list"; return 1; }
-        SEL="$(jq -r --arg loc "$LOCATION" '
+        # All relays matching the location (hostname > country > city), deduped.
+        mapfile -t _relays < <(jq -r --arg loc "$LOCATION" '
             [ .countries[] as $c | $c.cities[] as $ci | $ci.relays[]
               | {hostname, ip: .ipv4_addr_in, pub: .public_key, cc: $c.code, city: $ci.code} ]
             | ( map(select(.hostname == $loc))
               + map(select(.cc      == $loc))
               + map(select(.city    == $loc)) )
-            | .[0] // empty
-            | "\(.hostname) \(.ip) \(.pub)"' /tmp/mullvad-relays.json)"
-        [ -n "$SEL" ] || { log "ERROR: no Mullvad relay matches location '$LOCATION'"; return 1; }
+            | unique_by(.hostname)
+            | .[] | "\(.hostname) \(.ip) \(.pub)"' /tmp/mullvad-relays.json)
+        [ "${#_relays[@]}" -gt 0 ] || { log "ERROR: no Mullvad relay matches location '$LOCATION'"; return 1; }
+        # Rotate the exit IP: pick a relay DIFFERENT from the current one, at
+        # random. This makes every reconnect / `newip` land on a fresh Mullvad
+        # exit IP. The current relay is persisted so rotation holds across
+        # restarts too. If only one relay matches the location, reuse it.
+        local _cur _pool=() _line _h
+        _cur="$(cat "$STATE_DIR/current_relay" 2>/dev/null || true)"
+        for _line in "${_relays[@]}"; do
+            [ -n "$_line" ] || continue
+            _h="${_line%% *}"
+            [ "$_h" = "$_cur" ] || _pool+=("$_line")
+        done
+        [ "${#_pool[@]}" -gt 0 ] || _pool=("${_relays[@]}")
+        SEL="${_pool[$((RANDOM % ${#_pool[@]}))]}"
         RHOST="${SEL%% *}"; _r="${SEL#* }"; RIP="${_r%% *}"; RPUB="${_r#* }"; RPORT="51820"
-        log "relay: $RHOST ($RIP)"
+        ( umask 077; printf '%s' "$RHOST" > "$STATE_DIR/current_relay" ) 2>/dev/null || true
+        log "relay: $RHOST ($RIP)  [${#_relays[@]} candidate(s) for '$LOCATION']"
     else
         # Fixed endpoint; reuse the IP resolved during setup (DNS is gone once
         # the kill switch is up, so never re-resolve here).
@@ -211,8 +226,20 @@ resolve_peer() {
 # apply_tunnel — provider-agnostic: (re)establish wg0 + split routing + kill
 # switch using the globals above. Idempotent; safe to call at start AND from
 # the watchdog. Discovers/refreshes ORIG_GW/ORIG_IF/DOCKER_NET.
+#
+# The public entry point holds a lock so a manual `newip`/`reconnect` can't
+# tear down wg0 at the same instant the watchdog does (which could otherwise
+# leave egress kill-switched). Globals set by _apply_tunnel persist (it is a
+# function, not a subshell).
 # ---------------------------------------------------------------------------
 apply_tunnel() {
+    exec 8>/run/vpn-up.lock
+    flock -w 30 8 2>/dev/null || log "WARN: proceeding without vpn lock"
+    _apply_tunnel; local _rc=$?
+    flock -u 8 2>/dev/null || true
+    return "$_rc"
+}
+_apply_tunnel() {
     resolve_peer || return 1
 
     # Discover the original (docker bridge) egress. Read the fwmark table first
@@ -282,8 +309,21 @@ apply_tunnel() {
 }
 
 # "reconnect" mode: only (re)establish, no watchdog (for an external watchdog).
-if [ "${1:-}" = "reconnect" ]; then
-    apply_tunnel || { log "ERROR: reconnect failed"; exit 1; }
+# "newip" mode: request a fresh Mullvad exit IP — re-establish onto a different
+# relay (resolve_peer rotates) and report the before/after exit IP. Both run the
+# setup above first, so the persisted key is reused (no new key registration).
+#   docker exec <container> vpn-newip
+if [ "${1:-}" = "reconnect" ] || [ "${1:-}" = "newip" ]; then
+    if [ "${1:-}" = "newip" ]; then
+        [ "$MODE" = "mullvad" ] || { log "newip: relay rotation is Mullvad-only (a generic WireGuard tunnel has one fixed endpoint)"; exit 1; }
+        _old_ip="$(curl -sf --max-time 8 https://am.i.mullvad.net/ip 2>/dev/null || true)"
+    fi
+    apply_tunnel || { log "ERROR: ${1} failed"; exit 1; }
+    if [ "${1:-}" = "newip" ]; then
+        _new_ip="$(curl -sf --max-time 8 https://am.i.mullvad.net/ip 2>/dev/null || true)"
+        log "🔄 new exit IP: ${_old_ip:-unknown} -> ${_new_ip:-unknown}  (relay $RHOST)"
+        printf 'old_ip=%s\nnew_ip=%s\nrelay=%s\n' "${_old_ip:-unknown}" "${_new_ip:-unknown}" "$RHOST"
+    fi
     exit 0
 fi
 
