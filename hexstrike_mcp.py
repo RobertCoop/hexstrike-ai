@@ -347,7 +347,7 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         return result
 
     @mcp.tool()
-    def get_new_ip(country: str = "") -> Dict[str, Any]:
+    def vpn_get_new_ip(country: str = "") -> Dict[str, Any]:
         """
         Request a fresh Mullvad VPN exit IP. Switches the tunnel to a DIFFERENT
         Mullvad relay and BLOCKS until the new connection is established, then
@@ -361,7 +361,7 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
 
         Args:
             country: Optional exit location — a Mullvad country code (e.g. "us"),
-                city code (e.g. "nyc"), or relay hostname (see get_ip_country_codes).
+                city code (e.g. "nyc"), or relay hostname (see vpn_get_ip_country_codes).
                 Empty = rotate within the current location. A location set here
                 persists (later auto-reconnects keep it).
 
@@ -378,7 +378,7 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
-            logger.error(f"{HexStrikeColors.ERROR}❌ get_new_ip timed out{HexStrikeColors.RESET}")
+            logger.error(f"{HexStrikeColors.ERROR}❌ vpn_get_new_ip timed out{HexStrikeColors.RESET}")
             return {"success": False, "error": "IP rotation timed out after 120s"}
         except Exception as e:
             return {"success": False, "error": f"could not start IP rotation: {e}"}
@@ -408,11 +408,11 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         return {"success": False, "error": err or "IP rotation failed (is Mullvad VPN configured?)"}
 
     @mcp.tool()
-    def get_ip_country_codes() -> Dict[str, Any]:
+    def vpn_get_ip_country_codes() -> Dict[str, Any]:
         """
         List the Mullvad exit locations available for VPN rotation, by polling
         Mullvad's public relay endpoint. Use this to discover valid country/city
-        codes to pass to get_new_ip(country=...).
+        codes to pass to vpn_get_new_ip(country=...).
 
         Returns:
             {success, count, countries: [{country, code, relays, cities:[{city,
@@ -449,7 +449,7 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         return {"success": True, "count": len(countries), "countries": countries}
 
     @mcp.tool()
-    def get_vpn_status() -> Dict[str, Any]:
+    def vpn_get_status() -> Dict[str, Any]:
         """
         Report the current VPN exit status: the public exit IP, country/city, the
         active Mullvad relay, whether traffic is ACTUALLY tunneled through Mullvad
@@ -457,8 +457,8 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         the local WireGuard tunnel has a live handshake.
 
         Call this before scanning to confirm you're not leaking, and after
-        get_new_ip to confirm the IP actually changed. If `blacklisted` is true or
-        a target is blocking you, rotate with get_new_ip.
+        vpn_get_new_ip to confirm the IP actually changed. If `blacklisted` is true or
+        a target is blocking you, rotate with vpn_get_new_ip.
 
         Returns:
             {success, exit_ip, country, city, relay, mullvad_exit_ip, blacklisted,

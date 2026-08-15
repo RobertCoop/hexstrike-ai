@@ -367,10 +367,11 @@ reconnects too):
 docker exec hexstrike-ai-mcp vpn-newip us      # or a city code (nyc) / relay host
 ```
 
-The AI agent can drive this over MCP: **`get_ip_country_codes`** lists the valid
-country/city codes, and **`get_new_ip(country="us")`** rotates (blocking until the
-new tunnel is up) — so an agent can switch exit IP/country itself when a target
-starts blocking.
+The AI agent can drive this over MCP: **`vpn_get_status`** reports the current
+exit IP / relay / whether traffic is actually tunneled / blocklist status,
+**`vpn_get_ip_country_codes`** lists the valid country/city codes, and
+**`vpn_get_new_ip(country="us")`** rotates (blocking until the new tunnel is up)
+— so an agent can check for leaks/blocks and switch exit IP or country itself.
 
 ### VPN environment variables
 
