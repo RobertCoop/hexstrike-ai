@@ -449,6 +449,78 @@ def setup_mcp_server(hexstrike_client: HexStrikeClient) -> FastMCP:
         return {"success": True, "count": len(countries), "countries": countries}
 
     @mcp.tool()
+    def get_vpn_status() -> Dict[str, Any]:
+        """
+        Report the current VPN exit status: the public exit IP, country/city, the
+        active Mullvad relay, whether traffic is ACTUALLY tunneled through Mullvad
+        (leak check), whether that exit IP is on Mullvad's blocklist, and whether
+        the local WireGuard tunnel has a live handshake.
+
+        Call this before scanning to confirm you're not leaking, and after
+        get_new_ip to confirm the IP actually changed. If `blacklisted` is true or
+        a target is blocking you, rotate with get_new_ip.
+
+        Returns:
+            {success, exit_ip, country, city, relay, mullvad_exit_ip, blacklisted,
+             server_type, tunnel_up, handshake_age_seconds}. `mullvad_exit_ip:false`
+            means traffic is NOT going through Mullvad (real IP is exposed).
+        """
+        import subprocess, time, requests
+        # Local WireGuard tunnel: is wg0 up with a recent handshake?
+        tunnel_up = False
+        handshake_age = None
+        try:
+            wg = subprocess.run(["wg", "show", "wg0", "latest-handshakes"],
+                                capture_output=True, text=True, timeout=8)
+            if wg.returncode == 0 and wg.stdout.strip():
+                latest = 0
+                for line in wg.stdout.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        latest = max(latest, int(parts[1]))
+                if latest > 0:
+                    tunnel_up = True
+                    handshake_age = int(time.time()) - latest
+        except Exception:
+            pass
+
+        # What the outside world actually sees (authoritative exit view).
+        try:
+            resp = requests.get("https://am.i.mullvad.net/json", timeout=15)
+            resp.raise_for_status()
+            ext = resp.json()
+        except Exception as e:
+            hint = " (kill switch is blocking egress because the tunnel is down)" if not tunnel_up else ""
+            return {
+                "success": False,
+                "tunnel_up": tunnel_up,
+                "handshake_age_seconds": handshake_age,
+                "error": f"could not reach am.i.mullvad.net{hint}: {e}",
+            }
+
+        bl = ext.get("blacklisted")
+        blacklisted = bool(bl.get("blacklisted")) if isinstance(bl, dict) else None
+        mullvad_exit = bool(ext.get("mullvad_exit_ip"))
+        logger.info(
+            f"{HexStrikeColors.SUCCESS if mullvad_exit else HexStrikeColors.ERROR}"
+            f"🌐 exit {ext.get('ip')} ({ext.get('country')}) mullvad={mullvad_exit} "
+            f"relay={ext.get('mullvad_exit_ip_hostname')} blacklisted={blacklisted}{HexStrikeColors.RESET}"
+        )
+        return {
+            "success": True,
+            "exit_ip": ext.get("ip"),
+            "country": ext.get("country"),
+            "city": ext.get("city"),
+            "relay": ext.get("mullvad_exit_ip_hostname"),
+            "mullvad_exit_ip": mullvad_exit,
+            "blacklisted": blacklisted,
+            "server_type": ext.get("mullvad_server_type"),
+            "organization": ext.get("organization"),
+            "tunnel_up": tunnel_up,
+            "handshake_age_seconds": handshake_age,
+        }
+
+    @mcp.tool()
     def gobuster_scan(url: str, mode: str = "dir", wordlist: str = "/usr/share/wordlists/dirb/common.txt", additional_args: str = "") -> Dict[str, Any]:
         """
         Execute Gobuster to find directories, DNS subdomains, or virtual hosts with enhanced logging.
